@@ -11,18 +11,55 @@ keywords = ["polars", "dataframe", "gis", "geospatial", "geometry"]
 name = "polars_st"
 crate-type = ["cdylib"]
 
+[env]
+GEOS_LIB_DIR = { value = "$CONDA_PREFIX/lib", relative = false }
+GEOS_INCLUDE_DIR = { value = "$CONDA_PREFIX/include", relative = false }
+
 [dependencies]
 crs-definitions = "0.3"
 geo-index = "0.3.1"
-geos = { git = "https://github.com/Oreilles/rust-geos", branch = "3.14", features = ["static", "v3_14_0"]}
+geos = { git = "https://github.com/Oreilles/rust-geos", branch = "master", features = ["static", "v3_14_0"]}
 num_enum = "0.7.3"
-polars = "0.51.0"
-polars-arrow = "0.51.0"
-polars-python = "0.51.0"
+polars = "0.53.0"
+polars-arrow = "0.53.0"
+polars-python = "0.53.0"
 proj4rs = { version = "0.1.5", features = ["crs-definitions"] }
 proj4wkt = "0.1.1"
-pyo3 = { version = "0.25", features = ["abi3-py39"] }
-pyo3-polars = { version = "0.24.0", features = ["derive", "dtype-array", "dtype-struct", "dtype-categorical"] }
+pyo3 = { version = "0.27", features = ["abi3-py310"] }
+pyo3-polars = { version = "0.26.0", features = ["derive", "dtype-array", "dtype-struct", "dtype-categorical"] }
 rayon = "1.10.0"
 scroll = "0.12.0"
 serde = { version = "1.0.219", features = ["derive"] }
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-L", "$CONDA_PREFIX/lib"]
+
+[patch.crates-io]
+polars = { path = "../polars/crates/polars" }
+polars-arrow = { path = "../polars/crates/polars-arrow" }
+polars-buffer = { path = "../polars/crates/polars-buffer" }
+polars-compute = { path = "../polars/crates/polars-compute" }
+polars-config = { path = "../polars/crates/polars-config" }
+polars-core = { path = "../polars/crates/polars-core" }
+polars-dtype = { path = "../polars/crates/polars-dtype" }
+polars-error = { path = "../polars/crates/polars-error" }
+polars-expr = { path = "../polars/crates/polars-expr" }
+polars-ffi = { path = "../polars/crates/polars-ffi" }
+polars-io = { path = "../polars/crates/polars-io" }
+polars-json = { path = "../polars/crates/polars-json" }
+polars-lazy = { path = "../polars/crates/polars-lazy" }
+polars-mem-engine = { path = "../polars/crates/polars-mem-engine" }
+polars-ops = { path = "../polars/crates/polars-ops" }
+polars-parquet = { path = "../polars/crates/polars-parquet" }
+polars-plan = { path = "../polars/crates/polars-plan" }
+polars-python = { path = "../polars/crates/polars-python" }
+polars-row = { path = "../polars/crates/polars-row" }
+polars-schema = { path = "../polars/crates/polars-schema" }
+polars-sql = { path = "../polars/crates/polars-sql" }
+polars-stream = { path = "../polars/crates/polars-stream" }
+polars-testing = { path = "../polars/crates/polars-testing" }
+polars-time = { path = "../polars/crates/polars-time" }
+polars-utils = { path = "../polars/crates/polars-utils" }
+pyo3-polars = { path = "../polars/pyo3-polars/pyo3-polars" }
+object_store = { git = "https://github.com/kdn36/arrow-rs-object-store", branch = "feat_checksum_crc64" }
+color-backtrace = { git = "https://github.com/orlp/color-backtrace", rev = "bb62ccf1e9eb1f6b7af5f16acff1fd7151a876dd" }

@@ -54,6 +54,7 @@ def register_plugin(is_aggregation: bool = False):  # noqa: ANN202
                 kwargs={k: bound.arguments[k] for k in other_args},
                 is_elementwise=not is_aggregation,
                 returns_scalar=is_aggregation,
+                changes_length=is_aggregation,
             )
 
         return wrapper

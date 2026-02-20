@@ -81,34 +81,32 @@ impl<T: Geom> GeometryUtils for T {
             }
             (LineString | CircularString, MultiPoint) => {
                 let coords = self.get_coord_seq()?;
-                let has_z = self.has_z()?;
-                let has_m = self.has_m()?;
-                let dimensions = 2 + usize::from(has_z) + usize::from(has_m);
-                let buffer = coords.as_buffer(Some(dimensions))?;
+                let coord_type = geos::CoordType::try_from((self.has_z()?, self.has_m()?))?;
+                let dimensions: u32 = coord_type.into();
+                let buffer = coords.as_buffer(Some(coord_type))?;
                 buffer
-                    .chunks_exact(dimensions)
+                    .chunks_exact(dimensions as usize)
                     .map(|coord| {
-                        let seq = CoordSeq::new_from_buffer(coord, 1, has_z, has_m)?;
+                        let seq = CoordSeq::new_from_buffer(coord, 1, coord_type)?;
                         Geometry::create_point(seq)
                     })
                     .collect::<GResult<_>>()
                     .and_then(Geometry::create_multipoint)
             }
             (MultiPoint, LineString | CircularString) => {
-                let has_z = self.has_z()?;
-                let has_m = self.has_m()?;
+                let coord_type = geos::CoordType::try_from((self.has_z()?, self.has_m()?))?;
+                let dimensions: u32 = coord_type.into();
                 let collection_size = self.get_num_geometries()?;
-                let dimensions = 2 + usize::from(has_z) + usize::from(has_m);
-                let mut coords = Vec::with_capacity(dimensions * collection_size);
+                let mut coords = Vec::with_capacity(dimensions as usize * collection_size);
                 for n in 0..collection_size {
                     let point = self.get_geometry_n(n)?;
                     if !point.is_empty()? {
-                        let mut seq = point.get_coord_seq()?.as_buffer(Some(dimensions))?;
+                        let mut seq = point.get_coord_seq()?.as_buffer(Some(coord_type))?;
                         coords.append(&mut seq);
                     }
                 }
-                let coords_size = coords.len() / dimensions;
-                let coords = CoordSeq::new_from_buffer(&coords, coords_size, has_z, has_m)?;
+                let coords_size = coords.len() / dimensions as usize;
+                let coords = CoordSeq::new_from_buffer(&coords, coords_size, coord_type)?;
                 match into {
                     LineString => Geometry::create_line_string(coords),
                     CircularString => Geometry::create_circular_string(coords),
@@ -184,7 +182,7 @@ impl<T: Geom> GeometryUtils for T {
         m31: f64, m32: f64, m33: f64,
         tx:  f64, ty:  f64, tz:  f64,
     ) -> GResult<Geometry> {
-        let dims: u32 = self.get_coordinate_dimension()?.into();
+        let dims = coord_dimensions_to_usize(self.get_coordinate_dimension()?);
         if dims < 3 {
             self.transform_xy(|x, y| {
                 let new_x = x * m11 + y * m12 + tx;
@@ -300,21 +298,37 @@ pub fn rectangle(bounds: &ArrayChunked, srid: &Int32Chunked) -> GResult<BinaryCh
     })
 }
 
-fn get_coordinate_type(dimension: usize) -> GResult<(bool, bool)> {
+fn get_coordinate_type(dimension: usize) -> GResult<geos::CoordType> {
     match dimension {
-        2 => Ok((false, false)),
-        3 => Ok((true, false)),
-        4 => Ok((true, true)),
+        2 => Ok(geos::CoordType::XY),
+        3 => Ok(geos::CoordType::XYZ),
+        4 => Ok(geos::CoordType::XYZM),
         _ => Err(GError::GenericError(
             "invalid coordinate size: must be 2, 3 or 4.".into(),
         )),
     }
 }
 
+fn coord_dimensions_to_usize(dims: geos::CoordDimensions) -> usize {
+    match dims {
+        geos::CoordDimensions::TwoD => 2,
+        geos::CoordDimensions::ThreeD => 3,
+        geos::CoordDimensions::FourD => 4,
+    }
+}
+
+fn coord_dimensions_to_coord_type(dims: geos::CoordDimensions) -> geos::CoordType {
+    match dims {
+        geos::CoordDimensions::TwoD => geos::CoordType::XY,
+        geos::CoordDimensions::ThreeD => geos::CoordType::XYZ,
+        geos::CoordDimensions::FourD => geos::CoordType::XYZM,
+    }
+}
+
 fn get_coordinate_seq_from_array(a: Box<dyn Array>) -> GResult<CoordSeq> {
     let coords = a.as_any().downcast_ref::<LargeListArray>().unwrap();
     if coords.len() - coords.null_count() == 0 {
-        return CoordSeq::new(0, geos::CoordDimensions::TwoD);
+        return CoordSeq::new(0, geos::CoordType::XY);
     }
     let offsets = coords.offsets();
     let lengths: Vec<usize> = offsets.lengths().collect();
@@ -324,7 +338,7 @@ fn get_coordinate_seq_from_array(a: Box<dyn Array>) -> GResult<CoordSeq> {
         return Err(GError::GenericError(msg));
     }
     let dimension = lengths[0];
-    let (has_z, has_m) = get_coordinate_type(dimension)?;
+    let coord_type = get_coordinate_type(dimension)?;
     let start = (*offsets.first()).try_into().unwrap();
     let values = &coords
         .values()
@@ -333,16 +347,16 @@ fn get_coordinate_seq_from_array(a: Box<dyn Array>) -> GResult<CoordSeq> {
         .unwrap()
         .as_slice()
         .unwrap()[start..(start + coords.len() * dimension)];
-    CoordSeq::new_from_buffer(values, values.len() / dimension, has_z, has_m)
+    CoordSeq::new_from_buffer(values, values.len() / dimension, coord_type)
 }
 
 pub fn point(coords: &ListChunked, srid: &Int32Chunked) -> GResult<BinaryChunked> {
     broadcast_try_binary_elementwise_values(coords, srid, |coord, srid| {
         let coord = coord.as_any().downcast_ref::<Float64Array>().unwrap();
         let dimension = coord.len();
-        let (has_z, has_m) = get_coordinate_type(dimension)?;
+        let coord_type = get_coordinate_type(dimension)?;
         let coord = coord.as_slice().unwrap();
-        let coord_seq = CoordSeq::new_from_buffer(coord, 1, has_z, has_m)?;
+        let coord_seq = CoordSeq::new_from_buffer(coord, 1, coord_type)?;
         let mut geom = Geometry::create_point(coord_seq)?;
         geom.set_srid(srid);
         geom.to_ewkb()
@@ -352,13 +366,13 @@ pub fn point(coords: &ListChunked, srid: &Int32Chunked) -> GResult<BinaryChunked
 pub fn multipoint(coords: &ListChunked, srid: &Int32Chunked) -> GResult<BinaryChunked> {
     broadcast_try_binary_elementwise_values(coords, srid, |coords, srid| {
         let coord_seq = get_coordinate_seq_from_array(coords)?;
-        let dims: u32 = coord_seq.dimensions()?.into();
-        let has_z = dims > 2;
-        let has_m = dims > 3;
-        let coords = coord_seq.as_buffer(Some(dims as usize))?;
+        let coord_dims = coord_seq.dimensions()?;
+        let coord_type = coord_dimensions_to_coord_type(coord_dims);
+        let dims = coord_dimensions_to_usize(coord_dims);
+        let coords = coord_seq.as_buffer(Some(coord_type))?;
         let mut geom = coords
-            .chunks_exact(dims as usize)
-            .map(|chunk| CoordSeq::new_from_buffer(chunk, 1, has_z, has_m))
+            .chunks_exact(dims)
+            .map(|chunk| CoordSeq::new_from_buffer(chunk, 1, coord_type))
             .map(|seq| Geometry::create_point(seq?))
             .collect::<GResult<_>>()
             .and_then(Geometry::create_multipoint)?;
@@ -389,7 +403,7 @@ pub fn multilinestring(coords: &ListChunked, srid: &Int32Chunked) -> GResult<Bin
     fn get_line(array: Option<Box<dyn Array>>) -> GResult<Geometry> {
         Geometry::create_line_string(match array {
             Some(array) => get_coordinate_seq_from_array(array),
-            None => CoordSeq::new(0, geos::CoordDimensions::TwoD),
+            None => CoordSeq::new(0, geos::CoordType::XY),
         }?)
     }
 
@@ -406,7 +420,7 @@ pub fn polygon(coords: &ListChunked, srid: &Int32Chunked) -> GResult<BinaryChunk
     fn get_ring(array: Option<Box<dyn Array>>) -> GResult<Geometry> {
         Geometry::create_linear_ring(match array {
             Some(array) => get_coordinate_seq_from_array(array),
-            None => CoordSeq::new(0, geos::CoordDimensions::TwoD),
+            None => CoordSeq::new(0, geos::CoordType::XY),
         }?)
     }
 
@@ -435,7 +449,11 @@ pub fn get_num_dimensions(wkb: &BinaryChunked) -> GResult<Int32Chunked> {
         if geom.geometry_type()? == GeometryCollection && geom.is_empty()? {
             Ok(-1)
         } else {
-            Ok(geom.get_num_dimensions()?)
+            Ok(match geom.get_dimension()? {
+                geos::DimensionType::Point => 0,
+                geos::DimensionType::Curve => 1,
+                geos::DimensionType::Surface => 2,
+            })
         }
     })
 }
@@ -576,6 +594,7 @@ pub fn get_coordinates(
     fn get_coords_sequence<T>(
         geom: &T,
         dimension: usize,
+        coord_type: geos::CoordType,
         builder: &mut ListPrimitiveChunkedBuilder<Float64Type>,
     ) -> GResult<()>
     where
@@ -584,7 +603,7 @@ pub fn get_coordinates(
         match geom.geometry_type()? {
             _ if geom.is_empty()? => Ok(()),
             Point | LineString | LinearRing | CircularString => {
-                let coord_seq = geom.get_coord_seq()?.as_buffer(Some(dimension))?;
+                let coord_seq = geom.get_coord_seq()?.as_buffer(Some(coord_type))?;
                 for coord in coord_seq.chunks_exact(dimension) {
                     builder.append_slice(coord);
                 }
@@ -594,18 +613,18 @@ pub fn get_coordinates(
                 let coord_seq = geom
                     .get_exterior_ring()?
                     .get_coord_seq()?
-                    .as_buffer(Some(dimension))?;
+                    .as_buffer(Some(coord_type))?;
                 for coord in coord_seq.chunks_exact(dimension) {
                     builder.append_slice(coord);
                 }
                 (0..geom.get_num_interior_rings()?).try_for_each(|n| {
-                    get_coords_sequence(&geom.get_interior_ring_n(n)?, dimension, builder)
+                    get_coords_sequence(&geom.get_interior_ring_n(n)?, dimension, coord_type, builder)
                 })
             }
             MultiPoint | MultiLineString | MultiCurve | CompoundCurve | MultiPolygon
             | MultiSurface | GeometryCollection => {
                 (0..geom.get_num_geometries()?).try_for_each(|n| {
-                    get_coords_sequence(&geom.get_geometry_n(n)?, dimension, builder)
+                    get_coords_sequence(&geom.get_geometry_n(n)?, dimension, coord_type, builder)
                 })
             }
         }
@@ -615,8 +634,7 @@ pub fn get_coordinates(
         if geom.is_empty()? {
             return Ok(Series::new_null("".into(), 0));
         }
-        let geom_dimension: u32 = geom.get_coordinate_dimension()?.into();
-        let geom_dimension = geom_dimension as usize;
+        let geom_dimension = coord_dimensions_to_usize(geom.get_coordinate_dimension()?);
         let output_dimension = dimension.unwrap_or(geom_dimension);
         let component_count = wkb.len() / 8; // rough estimate
         let coordinates_count = component_count / geom_dimension;
@@ -626,7 +644,8 @@ pub fn get_coordinates(
             coordinates_count * output_dimension,
             DataType::Float64,
         );
-        get_coords_sequence(&geom, output_dimension, &mut builder)?;
+        let output_coord_type = get_coordinate_type(output_dimension)?;
+        get_coords_sequence(&geom, output_dimension, output_coord_type, &mut builder)?;
         Ok(builder.finish().into_series())
     }
 
@@ -782,10 +801,11 @@ pub fn to_python_dict(wkb: &BinaryChunked, py: Python) -> GResult<Vec<Option<PyO
         if geom.is_empty()? {
             return Ok(vec![]);
         }
-        let dims: u32 = geom.get_coordinate_dimension()?.into();
-        let buffer = geom.get_coord_seq()?.as_buffer(Some(dims as usize))?;
+        let dims = coord_dimensions_to_usize(geom.get_coordinate_dimension()?);
+        let coord_type = coord_dimensions_to_coord_type(geom.get_coordinate_dimension()?);
+        let buffer = geom.get_coord_seq()?.as_buffer(Some(coord_type))?;
         let coords = buffer
-            .chunks_exact(dims as usize)
+            .chunks_exact(dims)
             .map(<[f64]>::to_vec)
             .collect();
         Ok(coords)
@@ -1398,7 +1418,7 @@ pub fn get_center(wkb: &BinaryChunked) -> GResult<BinaryChunked> {
         }
         let x = f64::midpoint(geom.get_x_min()?, geom.get_x_max()?);
         let y = f64::midpoint(geom.get_y_min()?, geom.get_y_max()?);
-        Geometry::create_point(CoordSeq::new_from_buffer(&[x, y], 1, false, false)?)?.to_ewkb()
+        Geometry::create_point(CoordSeq::new_from_buffer(&[x, y], 1, geos::CoordType::XY)?)?.to_ewkb()
     })
 }
 
